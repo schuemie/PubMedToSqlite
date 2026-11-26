@@ -1,18 +1,10 @@
 import gzip
-import logging
 import datetime
 import re
-import sys
 from dataclasses import dataclass, field
-from typing import Tuple, Optional, List
-import os
-import sqlite3
-import yaml
+from typing import Tuple, Optional
 from xml.etree import ElementTree
 from xml.etree.ElementTree import Element
-
-from PubMedXmlToSqliteSettings import PubMedXmlToSqliteSettings
-from Logging import open_log
 
 
 @dataclass
@@ -319,119 +311,3 @@ def extract_sequence_number(file_name):
     if match:
         return int(match.group(1))
     return None
-
-
-def main(args: List[str]):
-    with open(args[0]) as file:
-        config = yaml.safe_load(file)
-    settings = PubMedXmlToSqliteSettings(config)
-    open_log(settings.log_path)
-
-    con = sqlite3.connect(settings.sqlite_path)
-    con.execute("""
-        CREATE TABLE IF NOT EXISTS pubmed_articles (
-            pmid INTEGER PRIMARY KEY,
-            title TEXT,
-            abstract TEXT,
-            publication_date INTEGER,
-            mesh_terms TEXT,
-            keywords TEXT,
-            chemicals TEXT,
-            authors TEXT,
-            affiliations TEXT,
-            journal_name TEXT,
-            journal_abbr TEXT,
-            journal_medline_abbr TEXT,
-            issn TEXT,
-            issn_linking TEXT,
-            year INTEGER,
-            volume TEXT,
-            issue TEXT,
-            pagination TEXT,
-            publication_types TEXT,
-            language TEXT,
-            file_number INTEGER
-        )
-    """)
-
-    file_list = sorted([f for f in os.listdir(settings.xml_folder) if f.endswith(".xml.gz")])
-
-    for file_name in file_list:
-        logging.info(f"Processing {file_name}")
-        file_path = os.path.join(settings.xml_folder, file_name)
-        file_number = extract_sequence_number(file_name)
-
-        logging.info("- Parsing XML")
-        records = parse_pubmed_xml(file_path)
-
-        logging.info(f"- Inserting {len(records.pmids)} records into database")
-        file_numbers = [file_number] * len(records.pmids)
-        con.execute("BEGIN TRANSACTION;")
-        con.executemany(f"""
-            INSERT OR REPLACE INTO pubmed_articles (
-                pmid, 
-                title, 
-                abstract, 
-                publication_date, 
-                mesh_terms, 
-                keywords,
-                chemicals,
-                authors,
-                affiliations,
-                journal_name,
-                journal_abbr,
-                journal_medline_abbr,
-                issn,
-                issn_linking,
-                year,
-                volume,
-                issue,
-                pagination,
-                publication_types,
-                language,
-                file_number)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-                        list(zip(records.pmids,
-                                 records.titles,
-                                 records.abstracts,
-                                 records.publication_dates,
-                                 records.mesh_terms,
-                                 records.keywords,
-                                 records.chemicals,
-                                 records.authors,
-                                 records.affiliations,
-                                 records.journal_names,
-                                 records.journal_abbrs,
-                                 records.journal_medline_abbrs,
-                                 records.issns,
-                                 records.issn_linkings,
-                                 records.years,
-                                 records.volumes,
-                                 records.issues,
-                                 records.paginations,
-                                 records.publication_types,
-                                 records.languages,
-                                 file_numbers)))
-
-        if len(records.delete_pmids) > 0:
-            logging.info(f"- Deleting {len(records.delete_pmids)} records")
-            placeholders = ", ".join(["?"] * len(records.delete_pmids))
-            query = f"""
-                DELETE FROM pubmed_articles
-                WHERE pmid IN ({placeholders})
-            """
-            con.execute(query, records.delete_pmids)
-        con.commit()
-
-    results = con.execute("SELECT COUNT(*) FROM pubmed_articles").fetchall()
-    logging.info(f"Total articles inserted: {results[0][0]}")
-
-    con.close()
-
-
-if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise Exception("Must provide path to yaml file as argument")
-    else:
-        main(sys.argv[1:])
